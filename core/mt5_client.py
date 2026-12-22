@@ -131,6 +131,7 @@ class MT5Client:
         else:
             return None
 
+        orig_sl, orig_tp = stop_loss, take_profit
         stop_loss, take_profit = self._validate_stops(
             symbol, direction, price, stop_loss, take_profit,
         )
@@ -138,6 +139,18 @@ class MT5Client:
         sym_info = mt5.symbol_info(symbol)
         digits = sym_info.digits if sym_info else 5
         price = round(price, digits)
+
+        if orig_sl != stop_loss or orig_tp != take_profit:
+            logger.warning(
+                "[%s] Stops adjusted — SL: %.*f -> %.*f, TP: %.*f -> %.*f (min distance enforced)",
+                symbol, digits, orig_sl, digits, stop_loss, digits, orig_tp, digits, take_profit,
+            )
+
+        logger.info(
+            "[%s] Sending %s order — price=%.*f, SL=%.*f, TP=%.*f, lot=%.2f, magic=%d",
+            symbol, direction.name, digits, price, digits, stop_loss, digits, take_profit,
+            cfg.lot_size, cfg.magic_number,
+        )
 
         request = {
             "action": mt5.TRADE_ACTION_DEAL,
@@ -156,37 +169,55 @@ class MT5Client:
 
         result = mt5.order_send(request)
         if result is None:
-            logger.error("[%s] Order send returned None: %s", symbol, mt5.last_error())
+            logger.error("[%s] order_send returned None — last_error=%s", symbol, mt5.last_error())
             return None
 
         if result.retcode != mt5.TRADE_RETCODE_DONE:
             logger.error(
-                "[%s] Order failed — retcode=%s, comment=%s",
-                symbol, result.retcode, result.comment,
+                "[%s] Order REJECTED — retcode=%s, comment=%s, request_id=%s",
+                symbol, result.retcode, result.comment, result.request_id,
+            )
+            logger.error(
+                "[%s] Reject details — price=%.*f, SL=%.*f, TP=%.*f, volume=%.2f, bid=%.*f, ask=%.*f",
+                symbol, digits, price, digits, stop_loss, digits, take_profit,
+                cfg.lot_size, digits, result.bid, digits, result.ask,
             )
             return None
 
         logger.info(
-            "[%s] Order opened — ticket=%s, %s %.2f lots @ %.*f, SL=%.*f, TP=%.*f",
+            "[%s] Order FILLED — ticket=%s, %s %.2f lots @ %.*f, SL=%.*f, TP=%.*f, deal=%s",
             symbol, result.order, direction.name, cfg.lot_size,
-            digits, price, digits, stop_loss, digits, take_profit,
+            digits, result.price, digits, stop_loss, digits, take_profit, result.deal,
         )
         return result.order
 
     def close_position(self, ticket: int) -> bool:
         position = mt5.positions_get(ticket=ticket)
         if position is None or len(position) == 0:
+            logger.warning("Close — ticket %s not found (already closed?)", ticket)
             return False
 
         pos = position[0]
         symbol = pos.symbol
+        profit = pos.profit
+
+        tick = mt5.symbol_info_tick(symbol)
+        if tick is None:
+            logger.error("[%s] Close — no tick data for ticket %s", symbol, ticket)
+            return False
 
         if pos.type == mt5.ORDER_TYPE_BUY:
             order_type = mt5.ORDER_TYPE_SELL
-            price = mt5.symbol_info_tick(symbol).bid
+            price = tick.bid
         else:
             order_type = mt5.ORDER_TYPE_BUY
-            price = mt5.symbol_info_tick(symbol).ask
+            price = tick.ask
+
+        logger.info(
+            "[%s] Closing ticket %s — type=%s, volume=%.2f, open_price=%.5f, current_profit=%.2f",
+            symbol, ticket, "BUY" if pos.type == mt5.ORDER_TYPE_BUY else "SELL",
+            pos.volume, pos.price_open, profit,
+        )
 
         request = {
             "action": mt5.TRADE_ACTION_DEAL,
@@ -203,11 +234,21 @@ class MT5Client:
         }
 
         result = mt5.order_send(request)
-        if result is None or result.retcode != mt5.TRADE_RETCODE_DONE:
-            logger.error("Close failed for ticket %s", ticket)
+        if result is None:
+            logger.error("[%s] Close order_send returned None — last_error=%s", symbol, mt5.last_error())
             return False
 
-        logger.info("Position closed — ticket=%s", ticket)
+        if result.retcode != mt5.TRADE_RETCODE_DONE:
+            logger.error(
+                "[%s] Close REJECTED — ticket=%s, retcode=%s, comment=%s",
+                symbol, ticket, result.retcode, result.comment,
+            )
+            return False
+
+        logger.info(
+            "[%s] Position CLOSED — ticket=%s, profit=%.2f, close_price=%.5f",
+            symbol, ticket, profit, price,
+        )
         return True
 
     def has_open_position(self, symbol: str) -> bool:
