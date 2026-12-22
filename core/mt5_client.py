@@ -149,13 +149,13 @@ class MT5Client:
         logger.info(
             "[%s] Sending %s order — price=%.*f, SL=%.*f, TP=%.*f, lot=%.2f, magic=%d",
             symbol, direction.name, digits, price, digits, stop_loss, digits, take_profit,
-            cfg.lot_size, cfg.magic_number,
+            cfg.lot_size_for(symbol), cfg.magic_number,
         )
 
         request = {
             "action": mt5.TRADE_ACTION_DEAL,
             "symbol": symbol,
-            "volume": cfg.lot_size,
+            "volume": cfg.lot_size_for(symbol),
             "type": order_type,
             "price": price,
             "sl": stop_loss,
@@ -180,13 +180,13 @@ class MT5Client:
             logger.error(
                 "[%s] Reject details — price=%.*f, SL=%.*f, TP=%.*f, volume=%.2f, bid=%.*f, ask=%.*f",
                 symbol, digits, price, digits, stop_loss, digits, take_profit,
-                cfg.lot_size, digits, result.bid, digits, result.ask,
+                cfg.lot_size_for(symbol), digits, result.bid, digits, result.ask,
             )
             return None
 
         logger.info(
             "[%s] Order FILLED — ticket=%s, %s %.2f lots @ %.*f, SL=%.*f, TP=%.*f, deal=%s",
-            symbol, result.order, direction.name, cfg.lot_size,
+            symbol, result.order, direction.name, cfg.lot_size_for(symbol),
             digits, result.price, digits, stop_loss, digits, take_profit, result.deal,
         )
         return result.order

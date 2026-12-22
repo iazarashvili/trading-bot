@@ -60,14 +60,20 @@ class MT5AccountConfig:
 @dataclass
 class TradingConfig:
     symbols: list[str] = None
+    lot_sizes: dict[str, float] = None
     magic_number: int = 202401
-    lot_size: float = 0.1
+    default_lot_size: float = 0.1
     slippage: int = 20
     loop_interval_seconds: int = 10
 
     def __post_init__(self):
         if self.symbols is None:
             self.symbols = []
+        if self.lot_sizes is None:
+            self.lot_sizes = {}
+
+    def lot_size_for(self, symbol: str) -> float:
+        return self.lot_sizes.get(symbol, self.default_lot_size)
 
 
 @dataclass
@@ -95,3 +101,9 @@ class Config:
         if not self.trading.symbols:
             raw = os.getenv("TRADING_SYMBOLS", "EURUSD")
             self.trading.symbols = [s.strip() for s in raw.split(",") if s.strip()]
+        if not self.trading.lot_sizes:
+            for sym in self.trading.symbols:
+                env_key = f"LOT_SIZE_{sym.upper()}"
+                val = os.getenv(env_key)
+                if val:
+                    self.trading.lot_sizes[sym] = float(val)
