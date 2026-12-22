@@ -8,6 +8,7 @@ import pandas as pd
 from config import Config
 from core.enums import Direction
 from core.mt5_client import MT5Client
+from core.telegram import TelegramNotifier
 from core.timeframe_data import fetch_all_timeframes
 from engine.forecast import ForecastManager
 from engine.score import ScoreEngine
@@ -88,6 +89,7 @@ def _process_symbol(
     session: SessionDetector,
     config: Config,
     utc_now: datetime,
+    tg: TelegramNotifier = None,
 ):
     data = fetch_all_timeframes(client, ss.symbol)
 
@@ -132,7 +134,15 @@ def _process_symbol(
 
     atr_value = _atr_from_df(data.h1, config.risk.atr_length)
 
-    ss.forecast_mgr.try_close(session, ss.stats)
+    prev_active = ss.forecast_mgr.active
+    closed = ss.forecast_mgr.try_close(session, ss.stats)
+    if closed and tg and prev_active:
+        hit = prev_active.target_reached
+        if hit and prev_active.stop_distance > 0:
+            pnl = config.risk.risk_cash * abs(prev_active.target - prev_active.entry) / prev_active.stop_distance
+        else:
+            pnl = -config.risk.risk_cash
+        tg.forecast_result(ss.symbol, hit, pnl)
 
     new_forecast = ss.forecast_mgr.try_create(
         session, score, ss.target_selector,
@@ -140,7 +150,7 @@ def _process_symbol(
         utc_now.year, utc_now.month,
     )
 
-    if new_forecast is not None and not client.has_open_position(ss.symbol):
+    if new_forecast is not None:
         direction = new_forecast.direction
         entry = new_forecast.entry
 
@@ -151,16 +161,27 @@ def _process_symbol(
             sl = entry + new_forecast.stop_distance
             tp = new_forecast.target
 
-        ticket = client.open_order(ss.symbol, direction, entry, sl, tp)
-        if ticket is not None:
-            new_forecast.order_ticket = ticket
-            logger.info("[%s] MT5 order opened — ticket=%s", ss.symbol, ticket)
+        if tg:
+            tg.signal(
+                ss.symbol, direction.name, new_forecast.score,
+                entry, tp, sl, new_forecast.session_name,
+            )
+
+        if not client.has_open_position(ss.symbol):
+            ticket = client.open_order(ss.symbol, direction, entry, sl, tp)
+            if ticket is not None:
+                new_forecast.order_ticket = ticket
+                logger.info("[%s] MT5 order opened — ticket=%s", ss.symbol, ticket)
+                if tg:
+                    tg.order_opened(ss.symbol, direction.name, ticket, entry, sl, tp)
 
     ss.forecast_mgr.track_target(current_high, current_low)
 
     if ss.forecast_mgr.active and ss.forecast_mgr.active.target_reached:
         if ss.forecast_mgr.active.order_ticket is not None:
             client.close_position(ss.forecast_mgr.active.order_ticket)
+            if tg:
+                tg.order_closed(ss.symbol, ss.forecast_mgr.active.order_ticket, "TARGET HIT")
 
     if session.new_session:
         logger.info(
@@ -181,6 +202,7 @@ def run():
         return
 
     session = SessionDetector(config.sessions)
+    tg = TelegramNotifier()
 
     symbol_states: list[SymbolState] = []
     for sym in config.trading.symbols:
@@ -203,7 +225,7 @@ def run():
                     ss.forecast_mgr.reset_session()
 
             for ss in symbol_states:
-                _process_symbol(ss, client, session, config, utc_now)
+                _process_symbol(ss, client, session, config, utc_now, tg)
 
             time.sleep(config.trading.loop_interval_seconds)
 
